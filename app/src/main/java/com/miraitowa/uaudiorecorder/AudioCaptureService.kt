@@ -25,6 +25,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -167,7 +169,12 @@ class AudioCaptureService : Service() {
             try {
                 writeWavHeader(file, dataBytes)
                 val saved = publishRecording(file)
-                updateNotification(if (saved != null) "录音已保存到 Music/UAudioRecorder" else "录音完成，但保存失败")
+                if (saved != null) {
+                    updateNotification("本地已保存，正在上传云端…")
+                    uploadRecording(file)
+                } else {
+                    updateNotification("录音完成，但本地保存失败")
+                }
             } catch (e: Exception) {
                 updateNotification("保存失败：${e.message}")
             }
@@ -181,6 +188,46 @@ class AudioCaptureService : Service() {
         try { oldProjection?.stop() } catch (_: Exception) {}
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun uploadRecording(file: File) {
+        thread(name = "UAudioCloudUpload") {
+            try {
+                val prefs = getSharedPreferences("u_audio_session", MODE_PRIVATE)
+                val token = prefs.getString("access_token", null)
+                    ?: throw IllegalStateException("没有云端登录令牌，请打开应用联网后重试")
+                val boundary = "----UAudioBoundary${System.currentTimeMillis()}"
+                val connection = (URL("https://mqmwcmtlzmzueubkhrzr.supabase.co/functions/v1/upload-audio").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 20000
+                    readTimeout = 60000
+                    setRequestProperty("apikey", "sb_publishable_hLlwHOexTHUAngmZhwiA3g_xSEvADS_")
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                }
+                connection.outputStream.use { output ->
+                    output.write("--$boundary\\r\\n".toByteArray())
+                    output.write("Content-Disposition: form-data; name=\\"file\\"; filename=\\"recording.wav\\"\\r\\n".toByteArray())
+                    output.write("Content-Type: audio/wav\\r\\n\\r\\n".toByteArray())
+                    FileInputStream(file).use { it.copyTo(output) }
+                    output.write("\\r\\n--$boundary--\\r\\n".toByteArray())
+                }
+                val statusCode = connection.responseCode
+                val stream = if (statusCode in 200..299) connection.inputStream else connection.errorStream
+                val response = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                if (statusCode in 200..299) {
+                    updateNotification("录音已保存并上传云端")
+                } else {
+                    updateNotification("本地已保存，云端上传失败：HTTP $statusCode")
+                    android.util.Log.e("UAudioUpload", response)
+                }
+                connection.disconnect()
+            } catch (e: Exception) {
+                updateNotification("本地已保存，云端上传失败：${e.message ?: "网络错误"}")
+                android.util.Log.e("UAudioUpload", "Upload failed", e)
+            }
+        }
     }
 
     private fun createNotificationChannel() {
