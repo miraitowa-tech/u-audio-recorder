@@ -5,6 +5,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.database.Cursor
+import android.provider.OpenableColumns
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -107,8 +110,18 @@ class MainActivity : Activity() {
             }
         }
         root.addView(stopButton)
+        root.addView(Button(this).apply {
+            text = "选择已有 MP3 并上传云端"
+            setOnClickListener {
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "audio/*"
+                }
+                startActivityForResult(picker, 202)
+            }
+        })
         root.addView(TextView(this).apply {
-            text = "保存位置：Music/UAudioRecorder（WAV）。如果目标应用或系统禁止内部音频捕获，将无法录到该应用的声音；本工具不会绕过限制。"
+            text = "录音仍保存为 WAV 到 Music/UAudioRecorder；也可以选择手机里已有的 MP3 文件，单独上传到云端。仅上传你选择的音频文件。"
             textSize = 12f
             setPadding(0, 28, 0, 0)
         })
@@ -184,6 +197,60 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun uploadSelectedAudio(uri: Uri) {
+        status.text = "已选择音频，正在准备上传…"
+        Thread {
+            try {
+                val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+                val token = prefs.getString(TOKEN, null)
+                    ?: throw IllegalStateException("云端登录尚未完成，请联网重新打开应用")
+                val fileName = queryDisplayName(uri) ?: "audio.mp3"
+                if (!fileName.lowercase(Locale.ROOT).endsWith(".mp3")) {
+                    throw IllegalArgumentException("请选择扩展名为 .mp3 的文件")
+                }
+                val boundary = "----UAudioImportBoundary${System.currentTimeMillis()}"
+                val connection = (URL("$SUPABASE_URL/functions/v1/upload-audio").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 20000
+                    readTimeout = 120000
+                    setRequestProperty("apikey", SUPABASE_KEY)
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                }
+                connection.outputStream.use { output ->
+                    output.write("--$boundary\\r\\n".toByteArray())
+                    output.write("Content-Disposition: form-data; name=\\"file\\"; filename=\\"$fileName\\"\\r\\n".toByteArray())
+                    output.write("Content-Type: audio/mpeg\\r\\n\\r\\n".toByteArray())
+                    contentResolver.openInputStream(uri)?.use { input -> input.copyTo(output) }
+                        ?: throw IllegalStateException("无法读取所选文件")
+                    output.write("\\r\\n--$boundary--\\r\\n".toByteArray())
+                }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val response = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                connection.disconnect()
+                if (code !in 200..299) throw IllegalStateException("上传失败 HTTP $code：${response.take(180)}")
+                runOnUiThread { status.text = "MP3 已成功上传到云端：$fileName" }
+            } catch (e: Exception) {
+                runOnUiThread { status.text = "MP3 上传失败：${e.message ?: "请检查网络后重试"}" }
+            }
+        }.start()
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        var cursor: Cursor? = null
+        return try {
+            cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            if (cursor != null && cursor.moveToFirst()) {
+                cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+            } else null
+        } finally {
+            cursor?.close()
+        }
+    }
+
     private fun requestProjectionConsent() {
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -196,6 +263,14 @@ class MainActivity : Activity() {
     @Deprecated("Uses platform activity result API for compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 202) {
+            if (resultCode != RESULT_OK || data?.data == null) {
+                status.text = "未选择 MP3 文件。"
+                return
+            }
+            uploadSelectedAudio(data.data!!)
+            return
+        }
         if (requestCode != 201) return
         if (resultCode != RESULT_OK || data == null) {
             status.text = "你取消了系统授权。点击按钮重新选择应用并授权。"
