@@ -10,12 +10,20 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
+import java.net.HttpURLConnection
+import java.net.URL
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.Locale
 
 class MainActivity : Activity() {
+    companion object {
+        const val PREFS = "u_audio_session"
+        const val TOKEN = "access_token"
+        const val SUPABASE_URL = "https://mqmwcmtlzmzueubkhrzr.supabase.co"
+        const val SUPABASE_KEY = "sb_publishable_hLlwHOexTHUAngmZhwiA3g_xSEvADS_"
+    }
     private data class AppChoice(val label: String, val packageName: String, val uid: Int)
 
     private lateinit var status: TextView
@@ -27,6 +35,37 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+        ensureAnonymousSession()
+    }
+
+    private fun ensureAnonymousSession() {
+        Thread {
+            try {
+                val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+                var token = prefs.getString(TOKEN, null)
+                if (token.isNullOrBlank()) {
+                    val connection = (URL("$SUPABASE_URL/auth/v1/signup").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        setRequestProperty("apikey", SUPABASE_KEY)
+                        setRequestProperty("Content-Type", "application/json")
+                        connectTimeout = 15000
+                        readTimeout = 15000
+                    }
+                    connection.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                    val response = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
+                    val body = response.bufferedReader().use { it.readText() }
+                    if (connection.responseCode !in 200..299) throw IllegalStateException("匿名登录失败：HTTP ${connection.responseCode} ${body.take(160)}")
+                    token = Regex("\"access_token\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+                        ?: throw IllegalStateException("登录成功但未取得访问令牌")
+                    prefs.edit().putString(TOKEN, token).apply()
+                    connection.disconnect()
+                }
+                runOnUiThread { status.text = "云端身份已准备，可以录音并自动上传。" }
+            } catch (e: Exception) {
+                runOnUiThread { status.text = "云端登录未完成：${e.message ?: "请检查 Supabase 匿名登录设置"}" }
+            }
+        }.start()
     }
 
     private fun buildUi() {
