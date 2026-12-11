@@ -207,11 +207,11 @@ class AudioCaptureService : Service() {
                     setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                 }
                 connection.outputStream.use { output ->
-                    output.write("--$boundary\\r\\n".toByteArray())
-                    output.write("Content-Disposition: form-data; name=\\"file\\"; filename=\\"recording.wav\\"\\r\\n".toByteArray())
-                    output.write("Content-Type: audio/wav\\r\\n\\r\\n".toByteArray())
+                    output.write("--$boundary\r\n".toByteArray())
+                    output.write("Content-Disposition: form-data; name=\"file\"; filename=\"recording.wav\"\r\n".toByteArray())
+                    output.write("Content-Type: audio/wav\r\n\r\n".toByteArray())
                     FileInputStream(file).use { it.copyTo(output) }
-                    output.write("\\r\\n--$boundary--\\r\\n".toByteArray())
+                    output.write("\r\n--$boundary--\r\n".toByteArray())
                 }
                 val statusCode = connection.responseCode
                 val stream = if (statusCode in 200..299) connection.inputStream else connection.errorStream
